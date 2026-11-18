@@ -159,7 +159,7 @@ async fn disk_backup_ready(pool: &PgPool, sandbox_id: SandboxId) -> TestResult<b
 }
 
 async fn restore_pending(pool: &PgPool) -> TestResult<Vec<(SandboxId, String)>> {
-    let query = restore_pending_evacuations_query(true);
+    let query = restore_pending_evacuations_query(true, false);
     Ok(
         sqlx::query_as::<_, (SandboxId, String)>(sqlx::AssertSqlSafe(sql!(query.as_str())))
             .fetch_all(pool)
@@ -670,6 +670,83 @@ async fn clear_placement(pool: &PgPool, sandbox_id: SandboxId) -> TestResult {
     .bind(sandbox_id)
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// With drain v2 on (`SPACE_DRAIN_V2_ENABLED`), v1's restore sweep never lists
+/// a row carrying the `stopped` marker, released or already claimed: v1 and
+/// v2 drains never run together, so each is a v2 drain's stopped handoff,
+/// which only its start drives. A suspend evacuation is listed as before.
+/// Off, the sweep lists all three, as on main, and its statement is the
+/// switched-on one without the exclusion and nothing else.
+#[tokio::test(flavor = "current_thread")]
+async fn with_drain_v2_on_the_sweep_leaves_every_marked_stopped_row_alone() -> TestResult {
+    let Some(db) = pplx_space_db_test_fixtures::try_pg_test_db().await? else {
+        return Ok(());
+    };
+    let node_id = forced_draining_node(&db.pool).await?;
+    let pin = LocalArtifactId::new();
+    let released = insert_sandbox(&db.pool, Some(node_id), "stopped").await?;
+    claim_and_publish(&db.pool, released, node_id, pin, "ready").await?;
+    clear_placement(&db.pool, released).await?;
+    let claimed = insert_sandbox(&db.pool, Some(node_id), "stopped").await?;
+    claim_and_publish(&db.pool, claimed, node_id, pin, "ready").await?;
+    clear_placement(&db.pool, claimed).await?;
+    sqlx::query(sql!(
+        "UPDATE sandboxes SET lifecycle = 'restoring' WHERE id = $1"
+    ))
+    .bind(claimed)
+    .execute(&db.pool)
+    .await?;
+    let suspended = insert_sandbox(&db.pool, None, "suspended").await?;
+    sqlx::query(sql!(
+        "UPDATE sandboxes SET evacuation_restore_target = 'started' WHERE id = $1"
+    ))
+    .bind(suspended)
+    .execute(&db.pool)
+    .await?;
+    let full = LocalArtifactId::new();
+    set_current_artifact(&db.pool, suspended, full, ArtifactKind::Full).await?;
+    insert_backup(
+        &db.pool,
+        suspended,
+        full,
+        ArtifactKind::Full,
+        "full",
+        "ready",
+        false,
+    )
+    .await?;
+
+    for honor_backoff_windows in [true, false] {
+        let listed = |enabled: bool| {
+            let pool = db.pool.clone();
+            async move {
+                let mut ids: Vec<SandboxId> = teardown_sink(pool)
+                    .with_drain_v2_enabled(enabled)
+                    .list_restore_pending_evacuations(honor_backoff_windows)
+                    .await?
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                ids.sort();
+                TestResult::Ok(ids)
+            }
+        };
+        let mut all = vec![released, claimed, suspended];
+        all.sort();
+        assert_eq!(listed(false).await?, all, "off: as on main");
+        assert_eq!(
+            listed(true).await?,
+            vec![suspended],
+            "on: no marked stopped row"
+        );
+
+        let off = restore_pending_evacuations_query(honor_backoff_windows, false);
+        let on = restore_pending_evacuations_query(honor_backoff_windows, true);
+        assert!(!off.contains(V2_HANDOFFS_EXCLUDED));
+        assert_eq!(on.replacen(V2_HANDOFFS_EXCLUDED, "", 1), off);
+    }
     Ok(())
 }
 

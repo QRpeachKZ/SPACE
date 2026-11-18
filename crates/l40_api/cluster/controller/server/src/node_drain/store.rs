@@ -449,7 +449,8 @@ fn set_drain_phase_query(residency: ResidencyEvidence, scope: GuardScope) -> Str
             SET drain_phase = $2,
                 drain_last_error = $3
           WHERE id = $1
-            AND drain_phase = $4{resident_guard}"
+            AND drain_phase = $4
+            AND drain_engine IS NULL{resident_guard}"
     )
 }
 
@@ -532,6 +533,11 @@ pub(crate) fn drain_blocking_sandboxes_query() -> String {
     )
 }
 
+/// The clause [`restore_pending_evacuations_query`] adds with drain v2 on:
+/// no row carrying the `stopped` marker, each a v2 drain's stopped handoff.
+pub(crate) const V2_HANDOFFS_EXCLUDED: &str =
+    "\n            AND s.evacuation_restore_target <> 'stopped'";
+
 /// Sandboxes anywhere in the cluster that were evacuated off a draining node
 /// and are now ready to be placed onto a target-cohort node: a non-NULL
 /// `evacuation_restore_target` marker, a lifecycle this evacuation can rest or
@@ -603,9 +609,23 @@ pub(crate) fn drain_blocking_sandboxes_query() -> String {
 /// same instant. The backoff state
 /// is reset by the `sandboxes_clear_evacuation_restore_target` trigger the
 /// moment the marker clears (restore success or user takeover).
-pub(crate) fn restore_pending_evacuations_query(honor_backoff_windows: bool) -> String {
+///
+/// `drain_v2_enabled` is `SPACE_DRAIN_V2_ENABLED`. On, v1 and v2 drains never
+/// run together (the admin API refuses every v1 `:drain`), so every row
+/// carrying the `stopped` marker is a v2 drain's stopped handoff, which only
+/// its start drives: the list leaves every one out. Off, the statement is
+/// exactly the one it was before drain v2.
+pub(crate) fn restore_pending_evacuations_query(
+    honor_backoff_windows: bool,
+    drain_v2_enabled: bool,
+) -> String {
     let snapshot_exists = latest_full_snapshot_ready("s");
     let disk_backup_ready = current_disk_artifact_backup_ready("s");
+    let v2_handoffs_excluded = if drain_v2_enabled {
+        V2_HANDOFFS_EXCLUDED
+    } else {
+        ""
+    };
     let (backoff_gate, attempt_tier_key) = if honor_backoff_windows {
         (
             "AND (s.next_restore_attempt_at IS NULL OR s.next_restore_attempt_at <= NOW())",
@@ -662,7 +682,7 @@ pub(crate) fn restore_pending_evacuations_query(honor_backoff_windows: bool) -> 
            FROM sandboxes s
           WHERE s.evacuation_restore_target IS NOT NULL
             AND s.lifecycle IN ('suspended', 'restoring', 'stopped')
-            {backoff_gate}
+            {backoff_gate}{v2_handoffs_excluded}
             AND (
                 (
                     s.evacuation_restore_target <> 'stopped'
@@ -835,14 +855,17 @@ pub(crate) const DRAIN_RECONCILER_SUBSTRATE: SubstrateKind = SubstrateKind::Kube
 pub(crate) fn draining_nodes_query() -> &'static str {
     sql!(
         "SELECT id, drain_mode FROM nodes
-          WHERE drain_phase = $1 AND managed_by = $2"
+          WHERE drain_phase = $1 AND managed_by = $2 AND drain_engine IS NULL"
     )
 }
 
 /// `$1` = drain phase (`terminating`), `$2` = [`DRAIN_RECONCILER_SUBSTRATE`].
 /// The terminating-node work list, scoped like [`draining_nodes_query`].
 pub(crate) fn terminating_nodes_query() -> &'static str {
-    sql!("SELECT id FROM nodes WHERE drain_phase = $1 AND managed_by = $2")
+    sql!(
+        "SELECT id FROM nodes
+          WHERE drain_phase = $1 AND managed_by = $2 AND drain_engine IS NULL"
+    )
 }
 
 /// Per-call ceiling on [`pinned_local_only_sandboxes_query`]'s enumeration.
@@ -1677,6 +1700,11 @@ pub struct SubstrateSink {
     /// only while it's on, and by `tear_down_stopped_local_copy`, which
     /// releases a node's copy only while it's on.
     replace_stopped_evacuations: bool,
+    /// Whether drain v2 is on (`SPACE_DRAIN_V2_ENABLED`): then v1's restore
+    /// sweep leaves every row carrying the `stopped` marker to the start
+    /// that hands it off ([`restore_pending_evacuations_query`]). Off unless
+    /// [`Self::with_drain_v2_enabled`] turns it on.
+    drain_v2_enabled: bool,
 }
 
 enum SubstrateSinkBackend {
@@ -2029,7 +2057,30 @@ impl SubstrateSink {
             termination_blocking_gate,
             evacuate_stopped_residents,
             replace_stopped_evacuations,
+            drain_v2_enabled: false,
         }
+    }
+
+    /// The sink with drain v2 `enabled` or not, for v1's restore sweep
+    /// ([`restore_pending_evacuations_query`]).
+    pub fn with_drain_v2_enabled(self, enabled: bool) -> Self {
+        Self {
+            drain_v2_enabled: enabled,
+            ..self
+        }
+    }
+
+    /// The v2 drain loop's sink ([`super::v2::DrainV2Sink`]). It reads none
+    /// of v1's drain configuration, so it carries the defaults.
+    pub fn v2(pool: PgPool, substrate: Arc<KubernetesSubstrate>) -> Self {
+        Self::new(
+            pool,
+            substrate,
+            ResidencyEvidence::default(),
+            false,
+            false,
+            false,
+        )
     }
 
     #[cfg(test)]
@@ -2049,6 +2100,7 @@ impl SubstrateSink {
             termination_blocking_gate: true,
             evacuate_stopped_residents: true,
             replace_stopped_evacuations: true,
+            drain_v2_enabled: false,
         }
     }
 
@@ -2072,6 +2124,7 @@ impl SubstrateSink {
             termination_blocking_gate: true,
             evacuate_stopped_residents: true,
             replace_stopped_evacuations: true,
+            drain_v2_enabled: false,
         }
     }
 
@@ -4706,7 +4759,7 @@ impl NodeDrainSink for SubstrateSink {
         &self,
         honor_backoff_windows: bool,
     ) -> Result<Vec<(SandboxId, SandboxLifecycle)>, sqlx::Error> {
-        let query = restore_pending_evacuations_query(honor_backoff_windows);
+        let query = restore_pending_evacuations_query(honor_backoff_windows, self.drain_v2_enabled);
         let rows: Vec<(SandboxId, String)> =
             sqlx::query_as(sqlx::AssertSqlSafe(sql!(query.as_str())))
                 .fetch_all(&self.pool)
@@ -5219,6 +5272,10 @@ async fn connect_restore_listener(
 /// `shutting-down` (the `m5d.metal` shutdown is slow), and for a recycled-IP
 /// fresh EC2 instance that joins under the same hostname before an operator
 /// clears the tombstone.
+///
+/// A v1 writer: a v2 drain's node is never deleted here and gets no
+/// tombstone. The v2 loop deletes it, with none, once EC2 says the instance
+/// it fenced is terminated and its Node is gone (`node_drain::v2`).
 pub(crate) async fn delete_terminating_node_and_record_tombstone(
     pool: &PgPool,
     node_id: NodeId,
@@ -5230,7 +5287,8 @@ pub(crate) async fn delete_terminating_node_and_record_tombstone(
          LEFT JOIN node_k8s nk ON nk.node_id = n.id
          WHERE n.id = $1
            AND n.drain_phase = 'terminating'
-           AND n.managed_by = $2"
+           AND n.managed_by = $2
+           AND n.drain_engine IS NULL"
     ))
     .bind(node_id)
     .bind(SubstrateKind::Kubernetes)
@@ -5243,7 +5301,8 @@ pub(crate) async fn delete_terminating_node_and_record_tombstone(
         "DELETE FROM nodes
          WHERE id = $1
            AND drain_phase = 'terminating'
-           AND managed_by = $2"
+           AND managed_by = $2
+           AND drain_engine IS NULL"
     ))
     .bind(node_id)
     .bind(SubstrateKind::Kubernetes)
@@ -5288,6 +5347,8 @@ mod tests;
 mod tombstone_tests;
 
 #[cfg(test)]
+mod v2_skip_tests;
+
 pub(crate) mod v2_sink;
 
 /// Postgres-backed regression tests for the durable-upload drain gate: a node

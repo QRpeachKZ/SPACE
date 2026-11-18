@@ -663,7 +663,7 @@ async fn a_re_placement_every_worker_excludes_waits_unschedulable_and_backs_off(
         )
         .await?;
     assert_eq!(attempts, Some(1), "the failure must arm the backoff");
-    let sweep = restore_pending_evacuations_query(true);
+    let sweep = restore_pending_evacuations_query(true, false);
     let swept: Vec<(SandboxId, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql!(sweep.as_str())))
         .fetch_all(pool)
         .await?;

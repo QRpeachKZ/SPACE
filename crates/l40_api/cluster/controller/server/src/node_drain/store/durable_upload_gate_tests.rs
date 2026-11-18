@@ -670,7 +670,7 @@ async fn restore_pending_with(
 ) -> TestResult<Vec<(SandboxId, String)>> {
     Ok(
         sqlx::query_as::<_, (SandboxId, String)>(sqlx::AssertSqlSafe(sql!(
-            restore_pending_evacuations_query(honor_backoff_windows),
+            restore_pending_evacuations_query(honor_backoff_windows, false),
         )))
         .fetch_all(pool)
         .await?,
