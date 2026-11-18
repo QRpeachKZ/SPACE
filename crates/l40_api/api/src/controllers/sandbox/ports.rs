@@ -342,6 +342,7 @@ impl SandboxController {
             pool,
             &sandbox,
             super::lifecycle::SandboxAction::OpenPort,
+            self.stopped_handoff_at_start(),
         )
         .await?;
 

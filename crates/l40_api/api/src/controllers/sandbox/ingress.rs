@@ -172,6 +172,7 @@ impl AccessBackend for StoredAccess {
             &self.pool,
             &sandbox,
             super::lifecycle::SandboxAction::Spaced,
+            self.controller.stopped_handoff_at_start(),
         )
         .await
         .map_err(|error| Status::unavailable(error.to_string()))?;

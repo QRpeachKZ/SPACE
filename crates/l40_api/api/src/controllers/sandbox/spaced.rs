@@ -45,7 +45,13 @@ impl SandboxController {
         // `action` is the caller's verb (`Update`, etc.) so the 409 body
         // names the operation the user actually invoked instead of the
         // misleading literal `wake`.
-        super::lifecycle::ensure_resolved_node_not_draining(pool, sandbox.id, action).await?;
+        super::lifecycle::ensure_resolved_node_not_draining(
+            pool,
+            sandbox.id,
+            action,
+            self.stopped_handoff_at_start(),
+        )
+        .await?;
         // Pass the limiter into the first `runtime_client` call: on the k8s
         // substrate it does in-line recovery (recreating a pod) for a
         // recoverable non-dormant lifecycle whose pod is gone, and that
@@ -139,6 +145,16 @@ impl SandboxController {
         })
     }
 
+    /// A spaced client for a runtime already reachable: it neither recovers
+    /// nor wakes the sandbox, and answers 503 when nothing is reachable.
+    ///
+    /// The drain gate still sees it as a `spaced` call, so under a v2 drain
+    /// before its deadline it is refused on a sandbox that isn't `started`
+    /// although this connect activates nothing. That is on purpose: the
+    /// refusal names the caller's action as every other spaced call's does,
+    /// where another action's name would mislabel a forced drain's 409, and
+    /// the call it serves needs a running sandbox anyway. Its mid-stream
+    /// reconnect can recover a lost pod and passes the gate again.
     pub(super) async fn reachable_spaced_client(
         &self,
         pool: &PgPool,
@@ -150,6 +166,7 @@ impl SandboxController {
             pool,
             sandbox,
             super::lifecycle::SandboxAction::Spaced,
+            self.stopped_handoff_at_start(),
         )
         .await?;
         let client = self
@@ -661,6 +678,7 @@ pub(crate) async fn connect_spaced_runtime_client(
         pool,
         sandbox,
         super::lifecycle::SandboxAction::Spaced,
+        substrate.stopped_handoff_at_start(),
     )
     .await?;
 

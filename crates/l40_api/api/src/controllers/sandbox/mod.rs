@@ -663,10 +663,12 @@ fn reconnect_error_outcome(
         ),
         // Only suspend returns `SandboxNoPod` and only a Delete teardown
         // returns `NodeDeleteNotAdmitted`, so a wake never sees either; they
-        // share `Unavailable`'s arm, as they share its 503.
+        // share `Unavailable`'s arm, as they share its 503. A node a drain
+        // sealed refuses the wake for now, with the same 503.
         SubstrateError::Unavailable { .. }
         | SubstrateError::SandboxNoPod { .. }
         | SubstrateError::Unschedulable { .. }
+        | SubstrateError::NodeSealed { .. }
         | SubstrateError::NodeDeleteNotAdmitted { .. } => (
             ReconnectOutcome::WakeFailed,
             initial_lifecycle_terminal_phase(initial_lifecycle),
@@ -1193,6 +1195,13 @@ impl SandboxController {
     /// [`super::substrate::ActivationClientAttribution`]).
     pub fn activation_client_attribution(&self) -> super::substrate::ActivationClientAttribution {
         self.substrate.activation_client_attribution()
+    }
+
+    /// Whether drain v2 is on (see
+    /// [`super::substrate::StoppedHandoffAtStart`]): the drain gates read it
+    /// to decide whether a marked stopped row is a v2 handoff.
+    pub fn stopped_handoff_at_start(&self) -> super::substrate::StoppedHandoffAtStart {
+        self.substrate.stopped_handoff_at_start()
     }
 
     pub async fn set_node_schedulability(

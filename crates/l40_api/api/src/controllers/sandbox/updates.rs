@@ -1110,6 +1110,7 @@ impl SandboxController {
             pool,
             sandbox,
             super::lifecycle::SandboxAction::Rollback,
+            self.stopped_handoff_at_start(),
         )
         .await?;
         // Rollback is a recovery-capable data-plane op: if the pod is gone it is
