@@ -1993,6 +1993,14 @@ impl ClusterApi for ClusterApiService {
     ) -> Result<Response<crate::proto::GetExecutionCurrencyResponse>, Status> {
         ClusterApiService::get_execution_currency(self, request).await
     }
+
+    // A placeholder until #2038's server replaces it.
+    async fn fetch_firewall_rules(
+        &self,
+        _request: Request<crate::proto::FetchFirewallRulesRequest>,
+    ) -> Result<Response<crate::proto::FetchFirewallRulesResponse>, Status> {
+        Err(Status::unimplemented("FetchFirewallRules"))
+    }
 }
 
 /// The node cache partition a release's stored binding puts its build in:
