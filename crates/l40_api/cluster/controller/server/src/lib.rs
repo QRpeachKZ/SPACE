@@ -34,6 +34,7 @@ mod node_group_labeler;
 mod node_group_mirror;
 mod node_service_readiness;
 mod observed_projection_gc;
+mod off_node_stop_objects;
 mod orphaned_nodes;
 mod orphaned_restore_pod_gc;
 mod orphaned_sandboxes;

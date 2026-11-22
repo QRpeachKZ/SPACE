@@ -339,6 +339,12 @@ impl KubernetesSubstrate {
         if source.stopped_evacuation_unplaced {
             return Err(stopped_evacuation_pending());
         }
+        // Checked before the node name, which here would name the gone node
+        // (where the pod can never schedule) or a replacement registered
+        // under its name since (which doesn't hold the disk).
+        if source.stopped_disk_off_node {
+            return Err(stopped_disk_off_node_pending());
+        }
         let source_node_name = source.node_name;
         let storage_uri = match source_node_name {
             Some(_) => None,

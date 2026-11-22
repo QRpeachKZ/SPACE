@@ -287,7 +287,8 @@ impl NativePublicOperationExecutor {
                 .with_route_ed25519_authority(Some(route_ed25519_authority))
                 .with_federated_grant_audience(grant_audience)
                 .with_tls_interception_exemptions(tls_interception_exemptions)
-                .with_egress_profiles(egress_profiles);
+                .with_egress_profiles(egress_profiles)
+                .with_off_node_stop(crate::off_node_stop_objects::from_env());
         Self {
             cluster_admission,
             create_sandbox: CreateSandboxOperationExecutor::new(pool.clone(), controller.clone()),

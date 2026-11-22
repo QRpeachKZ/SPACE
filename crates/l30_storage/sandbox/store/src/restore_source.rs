@@ -31,6 +31,19 @@ pub struct RestoreSourcePlanRow {
     pub placement_node_id: Option<NodeId>,
     /// The marker is `'stopped'` and `active_node_id` is NULL.
     pub stopped_evacuation_unplaced: bool,
+    /// A `stopped` row with no active node, pinned to a `disk` `stop`
+    /// artifact whose ready, unorphaned snapshot row [`crate::off_node_stop`]
+    /// wrote (`snapshots.written_off_node`). No node holds that disk, and the
+    /// executions fallback would pin a start to the gone node, or to a
+    /// replacement that reused its name, and so its id, without the disk.
+    ///
+    /// The flag, not node presence, is the evidence: it's written in the
+    /// transaction that stops the row and never changes, so neither a node
+    /// registration that commits after the stop (whose `created_at` can sort
+    /// before it) nor a later lifecycle transition (which restamps
+    /// `lifecycle_changed_at`) can make the disk look local. A stopped row a
+    /// node wrote never matches, so its start keeps the ordinary plan.
+    pub stopped_disk_off_node: bool,
 }
 
 /// Read the restore source of a `stopped` sandbox's row, for a restart that
@@ -61,7 +74,7 @@ pub async fn restore_source_plan(
     executor: impl PgExecutor<'_>,
     sandbox_id: SandboxId,
 ) -> Result<Option<RestoreSourcePlanRow>, sqlx::Error> {
-    type Row = (Option<String>, Option<String>, Option<NodeId>, bool);
+    type Row = (Option<String>, Option<String>, Option<NodeId>, bool, bool);
     let row: Option<Row> = sqlx::query_as(sql!(
         "SELECT (
                  SELECT nk.k8s_node_name
@@ -85,7 +98,35 @@ pub async fn restore_source_plan(
              COALESCE(
                  s.evacuation_restore_target = 'stopped' AND s.active_node_id IS NULL,
                  FALSE
-             ) AS stopped_evacuation_unplaced
+             ) AS stopped_evacuation_unplaced,
+             -- `evacuation_restore_target IS NULL` keeps this disjoint from
+             -- the flag above, whose drain sweep re-places the row itself.
+             COALESCE(
+                 s.lifecycle = 'stopped'
+                 AND s.active_node_id IS NULL
+                 AND s.evacuation_restore_target IS NULL
+                 AND s.current_local_artifact_kind = 'disk'
+                 AND s.current_local_artifact_origin = 'stop'
+                 -- The off-node stop sets `written_off_node` in the
+                 -- transaction that stops the row, so the answer is fixed at
+                 -- the stop. Node presence can't give it: a node registration
+                 -- that commits after the stop can carry an earlier
+                 -- `created_at`, a later lifecycle transition restamps
+                 -- `lifecycle_changed_at`, and a replacement can reuse the
+                 -- gone node's name, and so its id.
+                 AND EXISTS (
+                     SELECT 1
+                       FROM snapshots sn
+                       JOIN snapshot_storage_locations ssl ON ssl.snapshot_id = sn.id
+                      WHERE sn.sandbox_id = s.id
+                        AND sn.local_artifact_id = s.current_local_artifact_id
+                        AND sn.artifact_kind = 'disk'
+                        AND sn.state = 'ready'
+                        AND sn.written_off_node
+                        AND ssl.orphaned_at IS NULL
+                 ),
+                 FALSE
+             ) AS stopped_disk_off_node
              FROM sandboxes s
              WHERE s.id = $1"
     ))
@@ -93,13 +134,18 @@ pub async fn restore_source_plan(
     .fetch_optional(executor)
     .await?;
     Ok(row.map(
-        |(mapped_name, execution_name, placement_node_id, stopped_evacuation_unplaced)| {
-            RestoreSourcePlanRow {
-                mapped_name,
-                execution_name,
-                placement_node_id,
-                stopped_evacuation_unplaced,
-            }
+        |(
+            mapped_name,
+            execution_name,
+            placement_node_id,
+            stopped_evacuation_unplaced,
+            stopped_disk_off_node,
+        )| RestoreSourcePlanRow {
+            mapped_name,
+            execution_name,
+            placement_node_id,
+            stopped_evacuation_unplaced,
+            stopped_disk_off_node,
         },
     ))
 }

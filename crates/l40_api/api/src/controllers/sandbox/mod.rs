@@ -1067,6 +1067,9 @@ pub struct SandboxController {
     cluster_admission: Option<std::sync::Arc<crate::cluster_admission::ClusterSandboxAdmission>>,
     route_ed25519_authority:
         Option<std::sync::Arc<pplx_space_api_route::ed25519::SpaceApiRouteEd25519Authority>>,
+    /// The control-plane stop of a suspended sandbox whose node is gone, when
+    /// enabled: see [`off_node_stop`].
+    off_node_stop: Option<off_node_stop::OffNodeStop>,
     /// Estimated bytes after which a sandbox list page stops:
     /// [`list_page::MAX_SANDBOX_LIST_PAGE_BYTES`]. Tests shrink it to page
     /// KiB rows, as the walk only compares running sizes against it.
@@ -1113,6 +1116,14 @@ impl SandboxController {
         self
     }
 
+    /// Stop a suspended Kubernetes sandbox whose node is gone in the control
+    /// plane, instead of answering the ordinary stop's retryable 503. `None`
+    /// keeps the ordinary stop.
+    pub fn with_off_node_stop(mut self, off_node_stop: Option<off_node_stop::OffNodeStop>) -> Self {
+        self.off_node_stop = off_node_stop;
+        self
+    }
+
     pub fn new(substrate: Substrate) -> Self {
         Self {
             egress_profiles: Default::default(),
@@ -1123,6 +1134,7 @@ impl SandboxController {
             feature_flags: pplx_space_feature_flags::FeatureFlagClient::disabled(),
             cluster_admission: None,
             route_ed25519_authority: None,
+            off_node_stop: None,
             list_page_max_bytes: list_page::MAX_SANDBOX_LIST_PAGE_BYTES,
         }
     }
@@ -1140,6 +1152,7 @@ impl SandboxController {
             feature_flags: pplx_space_feature_flags::FeatureFlagClient::disabled(),
             cluster_admission: Some(std::sync::Arc::new(cluster_admission)),
             route_ed25519_authority: None,
+            off_node_stop: None,
             list_page_max_bytes: list_page::MAX_SANDBOX_LIST_PAGE_BYTES,
         }
     }
@@ -1377,6 +1390,7 @@ mod reconnect_metrics_tests;
 mod ingress;
 pub(crate) mod lifecycle;
 pub(crate) mod list_page;
+pub mod off_node_stop;
 mod org;
 mod ports;
 mod queries;

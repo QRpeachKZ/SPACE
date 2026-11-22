@@ -1,8 +1,9 @@
 # Snapshot catalog store
 
 `pplx-space-snapshot-store` is the owning PostgreSQL storage layer for the
-durable snapshot catalog. It is not an object-storage backend and does not
-read or delete snapshot bytes.
+durable snapshot catalog. It is not an object-storage backend. Its catalog
+operations don't read or delete snapshot bytes; the `objects` module below is
+the one exception, and it never deletes.
 
 ## Owned aggregate
 
@@ -78,11 +79,27 @@ backstop for idempotent retries; reusing an id for a different snapshot identity
 or exact URI is rejected. Delete removes the storage locations before the
 snapshot inside the caller's existing authorization-and-lock transaction. The
 store does not decide whether deletion or retry is safe and does not touch
-storage-backend bytes.
+storage-backend bytes through these catalog operations.
 
 The `lost` module holds the guarded write the lost-sandbox give-ups run in
 their flip's transaction: failing the gone node's quiet `creating` full
 uploads for the sandboxes they flipped.
+
+The `orphan` module hands prefixes to the snapshot-storage sweeper. Neither of
+its writes deletes bytes, and their transaction contracts differ:
+
+- `orphan_artifact_snapshots` takes the caller's transaction. It detaches a
+  retired artifact's storage locations and deletes its snapshot rows, so a
+  rollback undoes both.
+- `orphan_unowned_location` takes any executor. It registers a prefix no
+  snapshot row owns as an orphan. Given a pool, as the off-node stop's lost
+  commit does, the registration commits on its own, and no later rollback
+  undoes it.
+
+The `objects` module is the one place this crate touches storage-backend
+bytes: it reads, copies and writes single files under a snapshot prefix in
+S3 for callers that project one artifact into another. It decides nothing
+about which rows those files belong to.
 
 Add further typed CRUD incrementally with each migrated caller. Add claim/prune
 with its live retention workflow, after the workflow has a complete protection

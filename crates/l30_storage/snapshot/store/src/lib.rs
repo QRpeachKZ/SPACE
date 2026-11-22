@@ -24,6 +24,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub mod lost;
+pub mod objects;
+pub mod orphan;
 mod placement;
 pub use placement::{SnapshotStoragePlacement, storage_placements};
 
@@ -151,6 +153,7 @@ pub struct NewSnapshot {
     artifact: Option<SnapshotArtifact>,
     execution_metadata: Option<SnapshotExecutionMetadata>,
     generation: Option<ExecutionGeneration>,
+    written_off_node: bool,
     storage_uri: ExactStorageUri,
 }
 
@@ -179,6 +182,7 @@ impl NewSnapshot {
             artifact: None,
             execution_metadata: None,
             generation: None,
+            written_off_node: false,
             storage_uri,
         }
     }
@@ -232,6 +236,15 @@ impl NewSnapshot {
     /// orders this capture against the sandbox's others.
     pub fn with_generation(mut self, generation: Option<ExecutionGeneration>) -> Self {
         self.generation = generation;
+        self
+    }
+
+    /// Mark a disk artifact the control plane wrote after the sandbox's node
+    /// was gone (`snapshots.written_off_node`). Only the off-node stop sets
+    /// it; the restore plan reads it to refuse a start that would pin the pod
+    /// to a node that doesn't hold the disk.
+    pub fn written_off_node(mut self) -> Self {
+        self.written_off_node = true;
         self
     }
 }
@@ -1160,9 +1173,9 @@ pub async fn insert(
               local_artifact_id, artifact_kind, artifact_origin,
               artifact_snapshot_name, runtime, runtime_version, guest_os,
               guest_arch, state_format_name, state_format_version,
-              execution_metadata, generation)
+              execution_metadata, generation, written_off_node)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-                 $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+                 $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
          ON CONFLICT DO NOTHING
          RETURNING id"
     ))
@@ -1197,6 +1210,7 @@ pub async fn insert(
     .bind(state_format.map(|identity| identity.version.as_str()))
     .bind(snapshot.execution_metadata.as_ref().map(Json))
     .bind(snapshot.generation.map(ExecutionGeneration::get))
+    .bind(snapshot.written_off_node)
     .fetch_optional(&mut **tx)
     .await?;
 

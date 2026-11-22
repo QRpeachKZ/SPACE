@@ -120,6 +120,21 @@ pub(super) fn stopped_evacuation_pending() -> SubstrateError {
     }
 }
 
+/// The retryable 503 a user `start` or wake gets for a sandbox the control
+/// plane stopped off-node (`pplx_space_sandbox_store::off_node_stop`). Its
+/// disk artifact is durable, but sandbox-manager can't yet boot a `stopped`
+/// disk artifact on a node that never held it, and the node that did is gone.
+/// Retryable so a start in flight completes once a release that can boot it
+/// is deployed. Unphased: no readiness wait ran.
+pub(super) fn stopped_disk_off_node_pending() -> SubstrateError {
+    SubstrateError::Timeout {
+        message: "cannot restart stopped sandbox yet: it was stopped while unplaced, its disk \
+                  is durable, and starting it on a new node is not supported yet"
+            .to_string(),
+        phase: None,
+    }
+}
+
 /// The restore source for a stopped sandbox: the node name a pod would be
 /// pinned to, and whether a stopped evacuation is why the row has no placement.
 ///
@@ -130,6 +145,8 @@ pub(super) fn stopped_evacuation_pending() -> SubstrateError {
 pub(super) struct UnplacedRestoreSource {
     pub(super) node_name: Option<String>,
     pub(super) stopped_evacuation_unplaced: bool,
+    /// See [`stopped_disk_off_node_pending`].
+    pub(super) stopped_disk_off_node: bool,
 }
 
 /// Where an evacuated `stopped` sandbox is re-placed from: the exact storage

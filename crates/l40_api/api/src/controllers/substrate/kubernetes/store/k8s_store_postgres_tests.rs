@@ -18,6 +18,7 @@ mod cleanup_recovery_lifecycle_matrix_tests;
 mod lifecycle_writer_tests;
 mod materialization_record_tests;
 mod node_registration_tests;
+mod off_node_stop_plan_tests;
 mod owned_restore_completion_tests;
 mod restore_dispatch_fence_tests;
 mod restore_revert_tests;

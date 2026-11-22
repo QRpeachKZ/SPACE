@@ -109,6 +109,7 @@ impl K8sStore {
             execution_name,
             placement_node_id,
             stopped_evacuation_unplaced,
+            stopped_disk_off_node,
         }) = restore_source::restore_source_plan(&self.pool, sandbox_id)
             .await
             .db_context("failed to query Kubernetes restore node preference")?
@@ -127,6 +128,7 @@ impl K8sStore {
         Ok(UnplacedRestoreSource {
             node_name: mapped_name.or(execution_name),
             stopped_evacuation_unplaced,
+            stopped_disk_off_node,
         })
     }
 

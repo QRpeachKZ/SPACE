@@ -133,6 +133,7 @@ mod lifecycle;
 pub mod lost;
 pub mod node_holds;
 pub mod node_placements;
+pub mod off_node_stop;
 pub mod orphan;
 pub mod pod_tracking;
 pub mod quarantine;

@@ -10,7 +10,7 @@ use crate::controllers::substrate::kubernetes::store::{
     ActiveExecutionState, ActiveExecutionStatusRow, FailedRecoveryPodAbsenceOutcome,
     PlacementRetryDisposition, PodNodePlacement, PodTrackingCleanupCause, SandboxExecutionClaim,
     StartedRecoveryReplacement, StartedRecoveryRestoreContext, StartedRecoveryRestoreSource,
-    stopped_evacuation_pending,
+    stopped_disk_off_node_pending, stopped_evacuation_pending,
 };
 use crate::node_group_placement::{
     PlacementSubject, ResolvePath as NodeGroupResolvePath, ResolvedPlacement, RestoreSourceNode,

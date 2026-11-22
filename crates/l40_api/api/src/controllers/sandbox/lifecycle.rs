@@ -2224,7 +2224,31 @@ impl SandboxController {
                 // 409 gates, refusing to recover a pod here does not deny the
                 // user their sandbox; it returns 503 for a cleanup whose pod
                 // is already gone.
-                SandboxAction::Stop | SandboxAction::Kill => {
+                SandboxAction::Stop | SandboxAction::Kill => 'stop: {
+                    // A suspended sandbox whose node is gone needs no node to
+                    // stop: when enabled, the control plane writes its stopped
+                    // disk and commits the row itself. `(None, body)` skips the
+                    // post stamp below, as the row is already `stopped`. A row
+                    // that isn't eligible takes the ordinary stop.
+                    if action == SandboxAction::Stop
+                        && let Some(off_node_stop) = self.off_node_stop.as_ref()
+                    {
+                        match off_node_stop.try_stop(pool, id).await {
+                            Ok(super::off_node_stop::OffNodeStopOutcome::Stopped) => {
+                                emit_api_sandbox_event(
+                                    typed_id,
+                                    action.completed_event(),
+                                    action,
+                                    SandboxEventDetails::default()
+                                        .with_to_state("stopped")
+                                        .placement("unplaced"),
+                                );
+                                break 'stop Ok((None, body));
+                            }
+                            Ok(super::off_node_stop::OffNodeStopOutcome::NotEligible) => {}
+                            Err(error) => break 'stop Err(error),
+                        }
+                    }
                     let drain_state =
                         fetch_active_node_drain_state(pool, id)
                             .await
